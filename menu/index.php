@@ -5,6 +5,7 @@ $pageTitle = 'Daftar Menu';
 $activePage = 'menu';
 
 $menus = [];
+$resepByMenu = [];
 $queryError = null;
 
 if ($pdo) {
@@ -18,6 +19,16 @@ if ($pdo) {
         $stmt = $pdo->prepare($sql);
         $stmt->execute();
         $menus = $stmt->fetchAll();
+
+        $sqlResep = "SELECT r.id_menu, r.jumlah_dibutuhkan, b.nama_bahan, b.satuan
+                     FROM resep r
+                     JOIN bahan_baku b ON r.id_bahan = b.id_bahan
+                     ORDER BY b.nama_bahan ASC";
+        $stmtResep = $pdo->prepare($sqlResep);
+        $stmtResep->execute();
+        foreach ($stmtResep->fetchAll() as $r) {
+            $resepByMenu[(int) $r['id_menu']][] = $r;
+        }
     } catch (PDOException $e) {
         $queryError = 'Gagal memuat daftar menu: ' . $e->getMessage();
     }
@@ -28,8 +39,8 @@ require_once __DIR__ . '/../layout/header.php';
 
 <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-3 mb-4">
     <div>
-        <h1 class="h3 fw-bold mb-1">Daftar Menu</h1>
-        <p class="mb-0" style="color: #4B5563;">Kelola menu makanan, minuman, harga jual, dan stok porsi harian.</p>
+        <h1 class="h3 fw-bold mb-1">Daftar Menu &amp; Resep</h1>
+        <p class="mb-0" style="color: #4B5563;">Kelola menu makanan, minuman, harga jual, stok porsi, dan takaran bahan baku.</p>
     </div>
     <a href="create.php" class="btn btn-accent px-3">
         <i class="bi bi-plus-lg" aria-hidden="true"></i>
@@ -60,6 +71,7 @@ require_once __DIR__ . '/../layout/header.php';
                         <tr>
                             <th scope="col">Nama Menu</th>
                             <th scope="col">Kategori</th>
+                            <th scope="col">Komposisi Resep (per Porsi)</th>
                             <th scope="col" class="text-end">Harga Jual</th>
                             <th scope="col" class="text-center">Stok Porsi</th>
                             <th scope="col">Status</th>
@@ -69,6 +81,7 @@ require_once __DIR__ . '/../layout/header.php';
                     <tbody>
                         <?php foreach ($menus as $row): ?>
                             <?php
+                            $idMenu = (int) $row['id_menu'];
                             $isTersedia = $row['status_tersedia'] === 'Tersedia';
                             if ($row['tingkat_pedas'] !== null) {
                                 $kategoriText = 'Makanan (Pedas ' . (int) $row['tingkat_pedas'] . '/5)';
@@ -77,6 +90,7 @@ require_once __DIR__ . '/../layout/header.php';
                             } else {
                                 $kategoriText = '-';
                             }
+                            $daftarResep = $resepByMenu[$idMenu] ?? [];
                             ?>
                             <tr>
                                 <td>
@@ -86,6 +100,22 @@ require_once __DIR__ . '/../layout/header.php';
                                     <?php endif; ?>
                                 </td>
                                 <td><?= $kategoriText ?></td>
+                                <td>
+                                    <?php if (empty($daftarResep)): ?>
+                                        <span class="small fst-italic" style="color: #6B7280;">Tanpa bahan baku</span>
+                                    <?php else: ?>
+                                        <div class="d-flex flex-wrap gap-1">
+                                            <?php foreach ($daftarResep as $item): ?>
+                                                <?php
+                                                $jml = rtrim(rtrim(number_format((float) $item['jumlah_dibutuhkan'], 2, ',', '.'), '0'), ',');
+                                                ?>
+                                                <span class="badge bg-light text-dark border fw-normal">
+                                                    <?= e($item['nama_bahan']) ?> (<?= e($jml . ' ' . $item['satuan']) ?>)
+                                                </span>
+                                            <?php endforeach; ?>
+                                        </div>
+                                    <?php endif; ?>
+                                </td>
                                 <td class="text-end angka fw-semibold"><?= e(rupiah((int) $row['harga_jual'])) ?></td>
                                 <td class="text-center angka"><?= (int) $row['stok_porsi'] ?></td>
                                 <td>
@@ -96,13 +126,13 @@ require_once __DIR__ . '/../layout/header.php';
                                 </td>
                                 <td class="text-end">
                                     <div class="d-inline-flex gap-2">
-                                        <a href="edit.php?id=<?= (int) $row['id_menu'] ?>" class="btn btn-outline-secondary btn-sm btn-touch px-3" aria-label="Ubah menu <?= e($row['nama_menu']) ?>">
+                                        <a href="edit.php?id=<?= $idMenu ?>" class="btn btn-outline-secondary btn-sm btn-touch px-3" aria-label="Ubah menu <?= e($row['nama_menu']) ?>">
                                             <i class="bi bi-pencil" aria-hidden="true"></i>
                                             <span>Ubah</span>
                                         </a>
-                                        <a href="delete.php?id=<?= (int) $row['id_menu'] ?>"
+                                        <a href="delete.php?id=<?= $idMenu ?>"
                                            class="btn btn-outline-danger btn-sm btn-touch px-3"
-                                           onclick="return confirm('Yakin ingin menghapus data ini?');"
+                                           onclick="return confirm('Yakin ingin menghapus menu ini? Data varian dan resep terkait juga akan otomatis terhapus.');"
                                            aria-label="Hapus menu <?= e($row['nama_menu']) ?>">
                                             <i class="bi bi-trash" aria-hidden="true"></i>
                                             <span>Hapus</span>

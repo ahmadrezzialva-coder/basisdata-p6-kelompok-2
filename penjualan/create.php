@@ -145,7 +145,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
                 }
             }
 
-            // Kunci baris menu (FOR UPDATE OF m) untuk cek harga & stok porsi terkini
+            // Kunci baris menu (FOR UPDATE OF m) & hitung kebutuhan bahan baku dari tabel resep
             $stmtHarga = $pdo->prepare(
                 "SELECT m.id_menu, m.nama_menu, m.harga_jual, m.stok_porsi,
                         pm.tingkat_pedas, pn.tipe_suhu
@@ -155,7 +155,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
                  WHERE m.id_menu = :id
                  FOR UPDATE OF m"
             );
+            $stmtResepMenu = $pdo->prepare(
+                "SELECT id_bahan, jumlah_dibutuhkan
+                 FROM resep
+                 WHERE id_menu = :id_menu"
+            );
+
             $detailRows = [];
+            $kebutuhanBahan = [];
             $totalBayar = 0;
 
             foreach ($aggregatedItems as $menuId => $itemInput) {
@@ -168,11 +175,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
                 $jumlahPorsi = $itemInput['jumlah'];
                 $stokTersedia = (int) $menuRow['stok_porsi'];
 
-                // Validasi kecukupan stok jika pesanan aktif (bukan Batal)
+                // Validasi kecukupan stok porsi jika pesanan aktif (bukan Batal)
                 if ($form['status_pesanan'] !== 'Batal' && $stokTersedia < $jumlahPorsi) {
                     throw new RuntimeException(
                         'Stok porsi "' . $menuRow['nama_menu'] . '" tidak mencukupi (tersisa ' . $stokTersedia . ' porsi).'
                     );
+                }
+
+                // Akumulasi kebutuhan bahan baku berdasarkan resep menu x jumlah porsi
+                $stmtResepMenu->execute([':id_menu' => $menuId]);
+                foreach ($stmtResepMenu->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                    $idBahan = (int) $r['id_bahan'];
+                    $butuh = round((float) $r['jumlah_dibutuhkan'] * $jumlahPorsi, 2);
+                    $kebutuhanBahan[$idBahan] = round(($kebutuhanBahan[$idBahan] ?? 0) + $butuh, 2);
                 }
 
                 $subtotal = (int) $menuRow['harga_jual'] * $jumlahPorsi;
@@ -204,6 +219,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
                 ];
             }
 
+            // Validasi kecukupan stok bahan baku jika pesanan aktif (bukan Batal)
+            if ($form['status_pesanan'] !== 'Batal' && !empty($kebutuhanBahan)) {
+                ksort($kebutuhanBahan);
+                $stmtCekBahan = $pdo->prepare(
+                    "SELECT id_bahan, nama_bahan, stok_tersedia, satuan
+                     FROM bahan_baku
+                     WHERE id_bahan = :id_bahan
+                     FOR UPDATE"
+                );
+
+                foreach ($kebutuhanBahan as $idBahan => $totalButuh) {
+                    $stmtCekBahan->execute([':id_bahan' => $idBahan]);
+                    $bahanRow = $stmtCekBahan->fetch(PDO::FETCH_ASSOC);
+                    if (!$bahanRow) {
+                        throw new RuntimeException('Data bahan baku pada resep tidak ditemukan.');
+                    }
+
+                    $stokBahan = (float) $bahanRow['stok_tersedia'];
+                    if ($stokBahan < $totalButuh) {
+                        $fmtButuh = rtrim(rtrim(number_format($totalButuh, 2, ',', '.'), '0'), ',');
+                        $fmtSisa = rtrim(rtrim(number_format($stokBahan, 2, ',', '.'), '0'), ',');
+                        throw new RuntimeException(
+                            'Stok bahan baku "' . $bahanRow['nama_bahan'] . '" tidak mencukupi untuk resep pesanan (butuh '
+                            . $fmtButuh . ' ' . $bahanRow['satuan'] . ', tersisa ' . $fmtSisa . ' ' . $bahanRow['satuan'] . ').'
+                        );
+                    }
+                }
+            }
+
             $stmtTrans = $pdo->prepare(
                 "INSERT INTO transaksi_penjualan
                  (id_pelanggan, total_bayar, metode_pembayaran, status_pembayaran, status_pesanan)
@@ -224,7 +268,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
                  (id_penjualan, id_menu, jumlah_porsi, subtotal, request_pedas, request_suhu)
                  VALUES (:id_penjualan, :id_menu, :jumlah_porsi, :subtotal, :request_pedas, :request_suhu)"
             );
-            $stmtKurangiStok = $pdo->prepare(
+            $stmtKurangiStokMenu = $pdo->prepare(
                 "UPDATE menu
                  SET stok_porsi = stok_porsi - :jumlah_porsi
                  WHERE id_menu = :id_menu"
@@ -242,15 +286,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
 
                 // Kurangi stok porsi menu secara otomatis (trigger DB ubah status jika jadi 0)
                 if ($form['status_pesanan'] !== 'Batal') {
-                    $stmtKurangiStok->execute([
+                    $stmtKurangiStokMenu->execute([
                         ':jumlah_porsi' => $item['jumlah_porsi'],
                         ':id_menu' => $item['id_menu'],
                     ]);
                 }
             }
 
+            // Potong stok bahan baku secara otomatis sesuai komposisi resep
+            if ($form['status_pesanan'] !== 'Batal' && !empty($kebutuhanBahan)) {
+                $stmtKurangiStokBahan = $pdo->prepare(
+                    "UPDATE bahan_baku
+                     SET stok_tersedia = stok_tersedia - :jumlah_butuh
+                     WHERE id_bahan = :id_bahan"
+                );
+                foreach ($kebutuhanBahan as $idBahan => $totalButuh) {
+                    $stmtKurangiStokBahan->execute([
+                        ':jumlah_butuh' => $totalButuh,
+                        ':id_bahan' => $idBahan,
+                    ]);
+                }
+            }
+
             $pdo->commit();
-            set_flash('success', 'Nota penjualan #' . $idPenjualan . ' berhasil disimpan dan stok porsi otomatis diperbarui.');
+            $pesanSukses = $form['status_pesanan'] !== 'Batal'
+                ? 'Nota penjualan #' . $idPenjualan . ' berhasil disimpan; stok porsi menu dan bahan baku resep otomatis diperbarui.'
+                : 'Nota penjualan #' . $idPenjualan . ' (status Batal) berhasil disimpan.';
+            set_flash('success', $pesanSukses);
             header('Location: detail.php?id=' . $idPenjualan);
             exit;
         } catch (Throwable $e) {

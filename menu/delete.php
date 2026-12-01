@@ -13,7 +13,7 @@ try {
     $stmt->execute([':id' => $idMenu]);
 
     if ($stmt->rowCount() > 0) {
-        set_flash('success', 'Menu berhasil dihapus.');
+        set_flash('success', 'Menu beserta varian dan resep terkait berhasil dihapus.');
     } else {
         set_flash('warning', 'Data menu tidak ditemukan.');
     }

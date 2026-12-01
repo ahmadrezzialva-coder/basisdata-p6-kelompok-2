@@ -28,7 +28,7 @@ try {
         exit;
     }
 
-    // 2. Pulihkan stok porsi hanya jika status pesanan bukan 'Batal'
+    // 2. Pulihkan stok porsi menu & bahan baku resep hanya jika status pesanan bukan 'Batal'
     if ($nota['status_pesanan'] !== 'Batal') {
         $stmtDetail = $pdo->prepare(
             "SELECT id_menu, jumlah_porsi
@@ -38,17 +38,48 @@ try {
         $stmtDetail->execute([':id' => $idPenjualan]);
         $daftarItem = $stmtDetail->fetchAll(PDO::FETCH_ASSOC);
 
-        $stmtPulihkanStok = $pdo->prepare(
+        $stmtPulihkanStokMenu = $pdo->prepare(
             "UPDATE menu
              SET stok_porsi = stok_porsi + :jumlah_porsi
              WHERE id_menu = :id_menu"
         );
+        $stmtResepMenu = $pdo->prepare(
+            "SELECT id_bahan, jumlah_dibutuhkan
+             FROM resep
+             WHERE id_menu = :id_menu"
+        );
+
+        $kebutuhanBahan = [];
 
         foreach ($daftarItem as $item) {
-            $stmtPulihkanStok->execute([
-                ':jumlah_porsi' => (int) $item['jumlah_porsi'],
-                ':id_menu'      => (int) $item['id_menu'],
+            $idMenu = (int) $item['id_menu'];
+            $jumlahPorsi = (int) $item['jumlah_porsi'];
+
+            $stmtPulihkanStokMenu->execute([
+                ':jumlah_porsi' => $jumlahPorsi,
+                ':id_menu'      => $idMenu,
             ]);
+
+            $stmtResepMenu->execute([':id_menu' => $idMenu]);
+            foreach ($stmtResepMenu->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $idBahan = (int) $r['id_bahan'];
+                $butuh = round((float) $r['jumlah_dibutuhkan'] * $jumlahPorsi, 2);
+                $kebutuhanBahan[$idBahan] = round(($kebutuhanBahan[$idBahan] ?? 0) + $butuh, 2);
+            }
+        }
+
+        if (!empty($kebutuhanBahan)) {
+            $stmtPulihkanStokBahan = $pdo->prepare(
+                "UPDATE bahan_baku
+                 SET stok_tersedia = stok_tersedia + :jumlah_butuh
+                 WHERE id_bahan = :id_bahan"
+            );
+            foreach ($kebutuhanBahan as $idBahan => $totalButuh) {
+                $stmtPulihkanStokBahan->execute([
+                    ':jumlah_butuh' => $totalButuh,
+                    ':id_bahan'     => $idBahan,
+                ]);
+            }
         }
     }
 
@@ -57,7 +88,10 @@ try {
     $stmtHapus->execute([':id' => $idPenjualan]);
 
     $pdo->commit();
-    set_flash('success', 'Nota transaksi #' . $idPenjualan . ' berhasil dihapus dan stok porsi menu telah dipulihkan.');
+    $pesanHapus = $nota['status_pesanan'] !== 'Batal'
+        ? 'Nota transaksi #' . $idPenjualan . ' berhasil dihapus serta stok porsi menu dan bahan baku resep telah dipulihkan.'
+        : 'Nota transaksi #' . $idPenjualan . ' berhasil dihapus.';
+    set_flash('success', $pesanHapus);
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) {
         $pdo->rollBack();

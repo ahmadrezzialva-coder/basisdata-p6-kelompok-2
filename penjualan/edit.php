@@ -77,7 +77,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
             $statusBaru = $form['status_pesanan'];
             $pesanStok = '';
 
-            // 2. Penyesuaian stok porsi jika terjadi transisi ke/dari status 'Batal'
+            // 2. Penyesuaian stok porsi & bahan baku resep jika terjadi transisi ke/dari status 'Batal'
             if ($statusLama !== $statusBaru && ($statusLama === 'Batal' || $statusBaru === 'Batal')) {
                 $stmtItems = $pdo->prepare(
                     "SELECT id_menu, jumlah_porsi
@@ -87,29 +87,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
                 $stmtItems->execute([':id_penjualan' => $idPenjualan]);
                 $itemsNota = $stmtItems->fetchAll(PDO::FETCH_ASSOC);
 
+                // Hitung total kebutuhan bahan baku dari tabel resep untuk seluruh item nota
+                $stmtResepMenu = $pdo->prepare(
+                    "SELECT id_bahan, jumlah_dibutuhkan
+                     FROM resep
+                     WHERE id_menu = :id_menu"
+                );
+                $kebutuhanBahan = [];
+                foreach ($itemsNota as $item) {
+                    $stmtResepMenu->execute([':id_menu' => (int) $item['id_menu']]);
+                    foreach ($stmtResepMenu->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                        $idBahan = (int) $r['id_bahan'];
+                        $butuh = round((float) $r['jumlah_dibutuhkan'] * (int) $item['jumlah_porsi'], 2);
+                        $kebutuhanBahan[$idBahan] = round(($kebutuhanBahan[$idBahan] ?? 0) + $butuh, 2);
+                    }
+                }
+
                 if ($statusLama !== 'Batal' && $statusBaru === 'Batal') {
                     // Pesanan dibatalkan -> kembalikan stok porsi ke menu
-                    $stmtPulihkanStok = $pdo->prepare(
+                    $stmtPulihkanStokMenu = $pdo->prepare(
                         "UPDATE menu
                          SET stok_porsi = stok_porsi + :jumlah_porsi
                          WHERE id_menu = :id_menu"
                     );
                     foreach ($itemsNota as $item) {
-                        $stmtPulihkanStok->execute([
+                        $stmtPulihkanStokMenu->execute([
                             ':jumlah_porsi' => (int) $item['jumlah_porsi'],
                             ':id_menu'      => (int) $item['id_menu'],
                         ]);
                     }
-                    $pesanStok = ' Stok porsi menu telah dipulihkan.';
+
+                    // Kembalikan juga stok bahan baku sesuai resep
+                    if (!empty($kebutuhanBahan)) {
+                        $stmtPulihkanStokBahan = $pdo->prepare(
+                            "UPDATE bahan_baku
+                             SET stok_tersedia = stok_tersedia + :jumlah_butuh
+                             WHERE id_bahan = :id_bahan"
+                        );
+                        foreach ($kebutuhanBahan as $idBahan => $totalButuh) {
+                            $stmtPulihkanStokBahan->execute([
+                                ':jumlah_butuh' => $totalButuh,
+                                ':id_bahan'     => $idBahan,
+                            ]);
+                        }
+                    }
+
+                    $pesanStok = ' Stok porsi menu dan bahan baku resep telah dipulihkan.';
                 } elseif ($statusLama === 'Batal' && $statusBaru !== 'Batal') {
-                    // Pesanan batal diaktifkan kembali -> cek kecukupan stok lalu kurangi
+                    // Pesanan batal diaktifkan kembali -> cek kecukupan stok menu & bahan baku lalu kurangi
                     $stmtCekMenu = $pdo->prepare(
                         "SELECT nama_menu, stok_porsi
                          FROM menu
                          WHERE id_menu = :id_menu
                          FOR UPDATE"
                     );
-                    $stmtKurangiStok = $pdo->prepare(
+                    $stmtKurangiStokMenu = $pdo->prepare(
                         "UPDATE menu
                          SET stok_porsi = stok_porsi - :jumlah_porsi
                          WHERE id_menu = :id_menu"
@@ -131,12 +163,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo) {
                             );
                         }
 
-                        $stmtKurangiStok->execute([
+                        $stmtKurangiStokMenu->execute([
                             ':jumlah_porsi' => $jumlahPorsi,
                             ':id_menu'      => $idMenu,
                         ]);
                     }
-                    $pesanStok = ' Stok porsi menu telah dikurangi kembali.';
+
+                    if (!empty($kebutuhanBahan)) {
+                        ksort($kebutuhanBahan);
+                        $stmtCekBahan = $pdo->prepare(
+                            "SELECT nama_bahan, stok_tersedia, satuan
+                             FROM bahan_baku
+                             WHERE id_bahan = :id_bahan
+                             FOR UPDATE"
+                        );
+                        $stmtKurangiStokBahan = $pdo->prepare(
+                            "UPDATE bahan_baku
+                             SET stok_tersedia = stok_tersedia - :jumlah_butuh
+                             WHERE id_bahan = :id_bahan"
+                        );
+
+                        foreach ($kebutuhanBahan as $idBahan => $totalButuh) {
+                            $stmtCekBahan->execute([':id_bahan' => $idBahan]);
+                            $bahanRow = $stmtCekBahan->fetch(PDO::FETCH_ASSOC);
+                            if (!$bahanRow) {
+                                throw new RuntimeException('Data bahan baku pada resep sudah tidak ditemukan.');
+                            }
+
+                            $stokBahan = (float) $bahanRow['stok_tersedia'];
+                            if ($stokBahan < $totalButuh) {
+                                $fmtButuh = rtrim(rtrim(number_format($totalButuh, 2, ',', '.'), '0'), ',');
+                                $fmtSisa = rtrim(rtrim(number_format($stokBahan, 2, ',', '.'), '0'), ',');
+                                throw new RuntimeException(
+                                    'Pesanan tidak dapat diaktifkan kembali: stok bahan baku "' . $bahanRow['nama_bahan']
+                                    . '" tidak mencukupi (butuh ' . $fmtButuh . ' ' . $bahanRow['satuan']
+                                    . ', tersisa ' . $fmtSisa . ' ' . $bahanRow['satuan'] . ').'
+                                );
+                            }
+
+                            $stmtKurangiStokBahan->execute([
+                                ':jumlah_butuh' => $totalButuh,
+                                ':id_bahan'     => $idBahan,
+                            ]);
+                        }
+                    }
+
+                    $pesanStok = ' Stok porsi menu dan bahan baku resep telah dikurangi kembali.';
                 }
             }
 

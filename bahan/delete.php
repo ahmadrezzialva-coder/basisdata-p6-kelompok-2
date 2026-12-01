@@ -19,7 +19,14 @@ try {
     }
 } catch (PDOException $e) {
     if ($e->getCode() === '23503') {
-        set_flash('warning', 'Bahan baku tidak dapat dihapus karena masih terhubung dengan data resep atau detail pembelian.');
+        $msg = $e->getMessage();
+        if (str_contains($msg, 'fk_resep_bahan')) {
+            set_flash('warning', 'Bahan baku tidak dapat dihapus karena masih digunakan dalam komposisi Resep menu.');
+        } elseif (str_contains($msg, 'fk_beli_bahan')) {
+            set_flash('warning', 'Bahan baku tidak dapat dihapus karena masih terhubung dengan riwayat Transaksi_Pembelian.');
+        } else {
+            set_flash('warning', 'Bahan baku tidak dapat dihapus karena masih dipakai di Resep atau Transaksi_Pembelian.');
+        }
     } else {
         set_flash('danger', 'Gagal menghapus bahan baku: ' . $e->getMessage());
     }
