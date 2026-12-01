@@ -1,4 +1,4 @@
-# Sistem Manajemen Stok dan Penjualan — Warung Nasi Nani
+# Sistem Manajemen Stok dan Penjualan Warung Nasi Nani
 
 Aplikasi web berbasis **PHP 8 Native (PDO)** dan **PostgreSQL** untuk mengelola operasional harian Warung Nasi Nani, mencakup pencatatan transaksi penjualan, inventaris bahan baku, pengadaan ke pemasok, riwayat perubahan harga menu, serta pemantauan ketersediaan stok secara *real-time*.
 
